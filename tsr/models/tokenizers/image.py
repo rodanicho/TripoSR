@@ -32,12 +32,12 @@ class DINOSingleImageTokenizer(BaseModule):
 
         self.register_buffer(
             "image_mean",
-            torch.as_tensor([0.485, 0.456, 0.406]).reshape(1, 1, 3, 1, 1),
+            torch.as_tensor([0.485, 0.456, 0.406], device="cpu").reshape(1, 1, 3, 1, 1),
             persistent=False,
         )
         self.register_buffer(
             "image_std",
-            torch.as_tensor([0.229, 0.224, 0.225]).reshape(1, 1, 3, 1, 1),
+            torch.as_tensor([0.229, 0.224, 0.225], device="cpu").reshape(1, 1, 3, 1, 1),
             persistent=False,
         )
 

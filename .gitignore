@@ -162,4 +162,7 @@ cython_debug/
 # default output directory
 output/
 outputs/
-models/
+/models/
+native/deps/
+native/bin/
+native/build/

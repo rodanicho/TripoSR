@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import importlib.util
 import json
 import logging
@@ -16,6 +17,8 @@ import time
 ROOT = Path(__file__).resolve().parent
 UPSTREAM = ROOT
 MODEL_REVISION = "5b521936b01fbe1890f6f9baed0254ab6351c04a"
+MODEL_BYTES = 1677246742
+MODEL_SHA256 = "429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee"
 PRESETS = {"preview": 64, "balanced": 96, "detail": 128}
 LOG = logging.getLogger("lowmem")
 
@@ -38,20 +41,78 @@ def parser():
     return p
 
 
+def fetch_checkpoint(directory):
+    """Resume interrupted transfers without truncating the last successful bytes."""
+    import requests
+    from filelock import FileLock
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / 'model.ckpt'
+    partial = directory / 'model.ckpt.part'
+    url = f'https://huggingface.co/stabilityai/TripoSR/resolve/{MODEL_REVISION}/model.ckpt'
+    with FileLock(str(target) + '.lock', timeout=0):
+        if target.exists() and target.stat().st_size < MODEL_BYTES:
+            if partial.exists():
+                raise ValueError('Both model.ckpt and model.ckpt.part are incomplete. Keep the valid prefix as model.ckpt.part.')
+            target.rename(partial)
+        if not target.exists():
+            for attempt in range(6):
+                offset = partial.stat().st_size if partial.exists() else 0
+                if offset >= MODEL_BYTES:
+                    break
+                LOG.info('Requesting checkpoint at byte %d of %d', offset, MODEL_BYTES)
+                try:
+                    with requests.get(url, headers={'Range': f'bytes={offset}-', 'Accept-Encoding': 'identity'},
+                                      stream=True, timeout=(30, 90)) as response:
+                        response.raise_for_status()
+                        if response.status_code == 206:
+                            region = response.headers.get('Content-Range', '')
+                            if not region.startswith(f'bytes {offset}-') or not region.endswith(f'/{MODEL_BYTES}'):
+                                raise ValueError('Unexpected checkpoint byte range; partial file preserved.')
+                        elif offset or response.status_code != 200:
+                            raise ValueError('Server did not honor resume; partial file preserved.')
+                        with partial.open('ab') as stream:
+                            for chunk in response.iter_content(256 * 1024):
+                                if stream.tell() + len(chunk) > MODEL_BYTES:
+                                    raise ValueError('Checkpoint exceeds expected length.')
+                                stream.write(chunk)
+                except requests.RequestException as exc:
+                    LOG.warning('Transfer interrupted (%s). Preserving partial download.', type(exc).__name__)
+                    if attempt == 5:
+                        raise OSError('Transfer failed. Rerun --download-only to resume.') from exc
+                    time.sleep(min(2 ** attempt, 15))
+        candidate = target if target.exists() else partial
+        if candidate.stat().st_size != MODEL_BYTES:
+            raise ValueError('Incomplete checkpoint. Rerun --download-only to resume.')
+        with candidate.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != MODEL_SHA256:
+                raise ValueError(f'Checkpoint checksum mismatch: {candidate}. Move it aside before retrying.')
+        if candidate == partial:
+            partial.replace(target)
+        LOG.info('Verified official checkpoint SHA-256.')
+
+
 def model_files(args):
     local = args.model_dir
-    if local is None and (ROOT / "models/TripoSR/model.ckpt").is_file():
-        local = ROOT / "models/TripoSR"
-    if local:
-        config, weights = local / "config.yaml", local / "model.ckpt"
-        if not config.is_file() or not weights.is_file():
-            raise ValueError("--model-dir must contain config.yaml and model.ckpt")
-        return config, weights
-    from huggingface_hub import hf_hub_download
-    options = dict(repo_id="stabilityai/TripoSR", revision=MODEL_REVISION,
-                   local_files_only=args.offline)
-    return (Path(hf_hub_download(filename="config.yaml", **options)),
-            Path(hf_hub_download(filename="model.ckpt", **options)))
+    default = ROOT / 'models/TripoSR'
+    if local is None:
+        local = default
+        if not any((default / name).exists() for name in ('model.ckpt', 'model.ckpt.part')):
+            # Reuse an existing Hub cache without downloading a second 1.68 GB copy.
+            from huggingface_hub import try_to_load_from_cache
+            cached = [try_to_load_from_cache('stabilityai/TripoSR', name, revision=MODEL_REVISION)
+                      for name in ('config.yaml', 'model.ckpt')]
+            if all(isinstance(path, str) for path in cached) and Path(cached[1]).stat().st_size == MODEL_BYTES:
+                return tuple(map(Path, cached))
+        if not args.offline:
+            if not (local / 'config.yaml').exists():
+                from huggingface_hub import hf_hub_download
+                hf_hub_download('stabilityai/TripoSR', 'config.yaml', revision=MODEL_REVISION, local_dir=local)
+            if getattr(args, 'download_only', False) or not (local / 'model.ckpt').is_file():
+                fetch_checkpoint(local)
+    config, weights = local / 'config.yaml', local / 'model.ckpt'
+    if not config.is_file() or not weights.is_file() or weights.stat().st_size != MODEL_BYTES:
+        raise ValueError('Expected config.yaml and the complete official model.ckpt. Run run_lowmem.py --download-only to resume the default download.')
+    return config, weights
 
 
 def remove_background_worker(source, target):
@@ -124,10 +185,8 @@ def make_module(class_name, config, weights, prefix):
 def infer_scene(config, weights, image):
     import torch
     from tsr.utils import ImagePreprocessor, find_class
-    # Image normalization buffers are nonpersistent: construct this stage normally.
     LOG.info("Encoding image at the original 512px conditioning resolution...")
-    tokenizer = find_class(config.image_tokenizer_cls)(config.image_tokenizer)
-    weights.bind(tokenizer, "image_tokenizer")
+    tokenizer = make_module(config.image_tokenizer_cls, config.image_tokenizer, weights, "image_tokenizer")
     pixels = ImagePreprocessor()([image], config.cond_image_size)[:, None]
     encoded = tokenizer(pixels.permute(0, 1, 4, 2, 3))
     encoded = encoded.permute(0, 1, 3, 2).flatten(1, 2).contiguous()

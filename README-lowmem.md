@@ -4,7 +4,66 @@ A local CPU inference runner for the official [TripoSR](https://github.com/VAST-
 
 The NVS 5200M cannot run current PyTorch CUDA builds. The upstream default also requires roughly 6 GB VRAM. This runner uses the **CPU**, retaining the original pretrained model and 512px image conditioning. It does not train a smaller model or claim to accelerate this GPU. Expect minutes per image, potentially longer when Windows pages memory to disk.
 
-## Setup
+## C++17 and ONNX Runtime (Windows x64)
+
+Open PowerShell in `lowmem`. If you already have `native/bin/lowmem.exe`, its DLLs and a complete `models/onnx-fp32` folder, skip straight to **Run**. The native executable works offline without Python or CUDA.
+
+### One-time setup and conversion
+
+Use `uv` and MSYS2 UCRT64 `g++` on PATH. The build script fetches pinned sources for ONNX Runtime 1.20.1, stb_image and PyMCubes, copies the CPU DLL from the Python package, then compiles and runs a sphere test. It also accepts `-Compiler C:\msys64\ucrt64\bin\g++.exe` and `-RuntimeDll <path>`. No separate SDK or CMake installation is needed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+uv pip install --python .venv/Scripts/python.exe -r requirements-export.txt
+powershell -ExecutionPolicy Bypass -File .\build-native.ps1
+.\.venv\Scripts\python.exe run_lowmem.py --download-only
+.\.venv\Scripts\python.exe export_onnx.py --offline
+```
+
+Allow about 3.4 GB for the official checkpoint plus the float32 ONNX bundle, in addition to the environment and temporary files. `--download-only` resumes the default `models/TripoSR/model.ckpt.part` and verifies the size and SHA-256 before renaming it. If interrupted, repeat the interrupted command. A previously cached Hugging Face checkpoint can also be used. The DINO configuration must be cached for offline conversion.
+
+Conversion runs on CPU, uses more RAM than native inference and can take several minutes. The exporter checks every ONNX stage against PyTorch before publishing `manifest.txt`. It rechecks completed stages when resuming with the same settings. Fixed-size tracing warnings for the token dimension are expected. Only the decoder's point count is dynamic. ONNX 1.16.1 is pinned because the newer exporter wheels tested here failed to initialize on this laptop.
+
+### Run
+
+```powershell
+.\native\bin\lowmem.exe examples\chair.png --output output\chair\mesh.glb
+```
+
+Use a transparent PNG of one object. Native preprocessing crops the foreground, centers it at 85% scale, composites over gray and resizes to 512px. For opaque images already prepared on gray, add `--keep-background`. Native mode skips EXIF rotation, automatic background removal and the Python runner's intermediate 1024px thumbnail for very large cutouts. For exact parity on those images, use Python's saved `input.png` with `--keep-background`.
+
+Open `output/chair/mesh.glb` using Blender **File → Import → glTF 2.0**. Use Material Preview for the vertex colors. The GLB stores Z-up model coordinates with a node rotation into glTF Y-up. `mesh.json` records extraction settings, mesh counts, elapsed seconds and the Windows process peak working set in MiB. Choose a different output path per image to keep previous results.
+
+Defaults: `--threads 2 --resolution 64 --chunk-size 2048`. Try resolution 96 or 128 for finer geometry. The 12 vision layers and 16 transformer blocks use separate sessions, with attention queries sliced into 128 tokens and feed-forward work into 256 tokens during export. The decoder reuses chunk buffers and keeps one scalar density grid. `--chunk-size` changes sampling memory, not the image or transformer stages.
+
+### Measured on this laptop
+
+With official float32 weights, `examples/chair.png`, two threads and 2,048-point chunks:
+
+| Grid | Time | Peak working set | Vertices | Triangles |
+| --- | ---: | ---: | ---: | ---: |
+| 64³ with diagnostic dumps | 71.8 s | 793.5 MiB | 2,432 | 4,864 |
+| 96³ without dumps | 76.1 s | 793.5 MiB | 5,712 | 11,424 |
+
+These are single native runs, excluding conversion. Both meshes were watertight and single-component. Blender 3.6.9 imported the 64³ mesh with vertex colors. Its 2,994 occupied grid points matched the PyTorch reference exactly at threshold 25. The mean absolute difference in vertex colors was 9.18e-7 on a 0–1 scale. These checks measure agreement with the original model, not the accuracy of its predicted unseen surfaces.
+
+### Validate the native executable
+
+The following commands use **synthetic weights** and need no pretrained download. They check a tiny ViT, transformer, triplanes, density and colors against PyTorch, including uneven chunks. They also test preprocessing and GLB winding. Run the fixture export only once per output directory.
+
+```powershell
+.\.venv\Scripts\python.exe export_onnx.py --fixture --offline --attention-chunk 13 --ff-chunk 18
+.\.venv\Scripts\python.exe verify_native.py
+```
+
+For an optional full-model comparison, save intermediate tensors (roughly 225 MiB of extra disk at 64³) and then run the Python reference separately:
+
+```powershell
+.\native\bin\lowmem.exe examples\chair.png --output output\chair\mesh.glb --dump output\chair\dump
+.\.venv\Scripts\python.exe verify_native.py --real examples\chair.png output\chair\mesh.glb output\chair\dump
+```
+
+## Python reference setup
 
 Open PowerShell in this folder:
 
@@ -20,7 +79,7 @@ The first inference downloads the official model checkpoint (about 1.68 GB) and 
 .\.venv\Scripts\python.exe .\run_lowmem.py --download-only
 ```
 
-## Generate a model
+## Generate a model with Python
 
 Use a transparent PNG containing one centered object:
 
@@ -87,4 +146,4 @@ Close memory-heavy applications before inference. Keep Windows' page file enable
 
 ## Source and licenses
 
-Model revision: `stabilityai/TripoSR@5b521936b01fbe1890f6f9baed0254ab6351c04a`. The upstream source and weights are MIT licensed; see `LICENSE`. The only upstream source adjustment makes `rembg` an optional lazy import in `tsr/utils.py`.
+Model revision: `stabilityai/TripoSR@5b521936b01fbe1890f6f9baed0254ab6351c04a`. The upstream source and weights are MIT licensed; see `LICENSE`. The fork loads `rembg` lazily and initializes the tokenizer's two nonpersistent normalization buffers on CPU for meta-device construction. The native build copies ONNX Runtime, stb and PyMCubes licenses into `native/bin`.
