@@ -166,3 +166,4 @@ outputs/
 native/deps/
 native/bin/
 native/build/
+/Lowmem.exe

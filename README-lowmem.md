@@ -24,7 +24,17 @@ Allow about 3.4 GB for the official checkpoint plus the float32 ONNX bundle, in 
 
 Conversion runs on CPU, uses more RAM than native inference and can take several minutes. The exporter checks every ONNX stage against PyTorch before publishing `manifest.txt`. It rechecks completed stages when resuming with the same settings. Fixed-size tracing warnings for the token dimension are expected. Only the decoder's point count is dynamic. ONNX 1.16.1 is pinned because the newer exporter wheels tested here failed to initialize on this laptop.
 
-### Run
+### Windows desktop app
+
+Double-click **Lowmem.exe** in the project root. If building from source, run `powershell -ExecutionPolicy Bypass -File .\build-gui.ps1` once after the native setup above. The app uses the built-in Windows .NET Framework and launches `native/bin/lowmem.exe` for generation. Leave the executable beside the `models` and `native` folders.
+
+1. Drag in one PNG or JPEG, click the image area to browse, or choose **Try example**. Use a transparent PNG for best results; opaque images keep their background.
+2. Pick a mesh detail level and click **Generate 3D**. Balanced (96³) is the default. You can cancel while the model runs.
+3. Drag to rotate the clay preview and scroll to zoom. **Open in Blender** imports the colored GLB into a new Blender process. **Save GLB as…** makes a copy; **Open folder** shows the automatic save in `output/studio/`.
+
+Images are processed locally. Each generation uses a separate output folder. The temporary input copy is removed when generation finishes or is cancelled.
+
+### Run from PowerShell
 
 ```powershell
 .\native\bin\lowmem.exe examples\chair.png --output output\chair\mesh.glb
