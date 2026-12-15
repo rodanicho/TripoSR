@@ -4,6 +4,26 @@ A local CPU inference runner for the official [TripoSR](https://github.com/VAST-
 
 The NVS 5200M cannot run current PyTorch CUDA builds. The upstream default also requires roughly 6 GB VRAM. This runner uses the **CPU**, retaining the original pretrained model and 512px image conditioning. It does not train a smaller model or claim to accelerate this GPU. Expect minutes per image, potentially longer when Windows pages memory to disk.
 
+## Download and run without building
+
+Grab the ready-to-run Windows x64 build from [Releases](https://github.com/rodanicho/TripoSR/releases/latest). Two files are published:
+
+| Download | Size | Contents |
+| --- | ---: | --- |
+| `Lowmem-win64.zip` | ~17 MB | Desktop app, CPU engine, ONNX Runtime and licenses |
+| `TripoSR-onnx-fp32.zip` | ~1.5 GB | Converted float32 model (the official weights, no Python needed) |
+
+Extract both into the same folder so the layout is:
+
+```
+Lowmem.exe
+native\bin\lowmem.exe, onnxruntime.dll
+models\onnx-fp32\*.onnx, manifest.txt
+examples\chair.png
+```
+
+Then double-click **Lowmem.exe**. Windows 10/11 x64 with the built-in .NET Framework 4.x is the only requirement: no Python, CUDA or GPU. The model bundle is the official TripoSR checkpoint converted once to ONNX; it is not a smaller or retrained model. Generated GLB files open in Blender, and the licence files for every bundled component are included.
+
 ## C++17 and ONNX Runtime (Windows x64)
 
 Open PowerShell in `lowmem`. If you already have `native/bin/lowmem.exe`, its DLLs and a complete `models/onnx-fp32` folder, skip straight to **Run**. The native executable works offline without Python or CUDA.

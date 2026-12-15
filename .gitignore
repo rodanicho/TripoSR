@@ -164,6 +164,8 @@ output/
 outputs/
 /models/
 native/deps/
-native/bin/
 native/build/
-/Lowmem.exe
+/native/bin/*
+!/native/bin/lowmem.exe
+!/native/bin/onnxruntime.dll
+!/native/bin/*-LICENSE.txt
